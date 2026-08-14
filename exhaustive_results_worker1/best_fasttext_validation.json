@@ -1,0 +1,26 @@
+{
+  "key": "fasttext:80",
+  "family": "fasttext",
+  "config": {
+    "data": "regular",
+    "lr": 0.1,
+    "epoch": 50,
+    "dim": 50,
+    "wordNgrams": 3,
+    "bucket": 100000
+  },
+  "threshold": 0.6750000000000003,
+  "training_seconds": 256.9560705999902,
+  "accuracy": 0.9511455525606469,
+  "macro_f1": 0.7234912331686525,
+  "ignore_f1": 0.9747747747747748,
+  "expense_precision": 0.8651685393258427,
+  "expense_recall": 0.5422535211267606,
+  "expense_f1": 0.6666666666666666,
+  "income_precision": 0.7735849056603774,
+  "income_recall": 0.4019607843137255,
+  "income_f1": 0.5290322580645161,
+  "transaction_precision": 0.8309859154929577,
+  "transaction_recall": 0.48360655737704916,
+  "safety_score": 0.755739637865944
+}
