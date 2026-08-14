@@ -1,40 +1,22 @@
-# Python environments and caches
+# Local Python environment and caches
 .venv/
-venv/
 __pycache__/
 *.py[cod]
-*.pyd
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
 
-# IDE and operating-system files
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
+# Deterministically generated data (run clean_dataset.py on each laptop)
+/cleaned_data/
+/train.txt
+/validation.txt
+/test.txt
 
-# Source/private datasets and generated split files
-datasetn.csv
-cleaned_data/
-train.txt
-validation.txt
-test.txt
-
-# Training outputs, checkpoints, reports, and exported models
-training_results/
-training_results_full/
-exhaustive_results/
-TraninigModel/
-TrainingModel/
+# Training outputs and large model artifacts
+/training_results*/
+/exhaustive_results*/
+/TraninigModel/
 *.bin
 *.ftz
 *.joblib
-*.pkl
-candidate_checkpoints.jsonl
 
-# Temporary and log files
-*.log
-*.tmp
-temp/
-tmp/
+# Editor/OS noise
+.DS_Store
+Thumbs.db

@@ -179,6 +179,56 @@ def linear_configs() -> list[dict[str, Any]]:
     ]
 
 
+def estimated_candidate_costs() -> dict[str, float]:
+    """Approximate relative work for deterministic weighted laptop sharding."""
+
+    costs: dict[str, float] = {}
+    profile_cost = {
+        "word_1_1": 1.0,
+        "word_1_2": 1.5,
+        "word_1_3": 2.0,
+        "char_2_4": 3.0,
+        "char_3_5": 3.2,
+        "char_3_6": 4.0,
+        "word_char_standard": 4.5,
+        "word_char_wide": 5.5,
+    }
+    for index, config in enumerate(linear_configs()):
+        costs[f"linear:{index}"] = profile_cost[str(config["profile"])]
+    for index, config in enumerate(fasttext_configs()):
+        data_factor = 2.6 if config["data"] == "balanced" else 1.0
+        ngram_factor = 1.0 + 0.30 * (int(config["wordNgrams"]) - 1)
+        bucket_factor = 1.0 + 0.08 * (int(config["bucket"]) / 250_000)
+        costs[f"fasttext:{index}"] = (
+            data_factor
+            * float(config["epoch"])
+            * float(config["dim"])
+            * ngram_factor
+            * bucket_factor
+        )
+    return costs
+
+
+def weighted_worker_assignments(weights: list[float]) -> list[set[str]]:
+    """Greedily split estimated compute in proportion to worker weights."""
+
+    if not weights or any(weight <= 0 for weight in weights):
+        raise ValueError("Worker weights must all be positive numbers")
+    assignments = [set() for _ in weights]
+    loads = [0.0 for _ in weights]
+    candidates = sorted(
+        estimated_candidate_costs().items(), key=lambda item: item[1], reverse=True
+    )
+    for key, cost in candidates:
+        # On ties, start the larger/heavier worker with the largest configuration.
+        worker = min(
+            range(len(weights)), key=lambda i: (loads[i] / weights[i], -weights[i], i)
+        )
+        assignments[worker].add(key)
+        loads[worker] += cost
+    return assignments
+
+
 def profile_by_name(name: str) -> dict[str, Any]:
     return next(profile for profile in LINEAR_PROFILES if profile["name"] == name)
 
@@ -246,20 +296,24 @@ def search_linear(
     checkpoints: dict[str, dict[str, Any]],
     checkpoint_path: Path,
     seed: int,
+    allowed_keys: set[str],
 ) -> None:
     configs = linear_configs()
     best_meta_path = output_dir / "best_linear_validation.json"
     best_model_path = output_dir / "best_linear_tfidf.joblib"
     best = load_json(best_meta_path, {})
-    family_done = sum(f"linear:{index}" in checkpoints for index in range(len(configs)))
+    family_keys = {key for key in allowed_keys if key.startswith("linear:")}
+    family_done = sum(key in checkpoints for key in family_keys)
     started = time.perf_counter()
-    progress("Linear", family_done, len(configs), started)
+    progress("Linear", family_done, len(family_keys), started)
 
     for profile in LINEAR_PROFILES:
         pending = [
             (index, config)
             for index, config in enumerate(configs)
-            if config["profile"] == profile["name"] and f"linear:{index}" not in checkpoints
+            if config["profile"] == profile["name"]
+            and f"linear:{index}" in family_keys
+            and f"linear:{index}" not in checkpoints
         ]
         if not pending:
             continue
@@ -309,7 +363,7 @@ def search_linear(
                     f"| transaction precision={metrics['transaction_precision']:.4f}",
                     flush=True,
                 )
-            progress("Linear", family_done, len(configs), started)
+            progress("Linear", family_done, len(family_keys), started)
             del classifier, raw, probabilities
             gc.collect()
         del features, train_matrix, validation_matrix
@@ -323,18 +377,22 @@ def search_fasttext(
     output_dir: Path,
     checkpoints: dict[str, dict[str, Any]],
     checkpoint_path: Path,
+    allowed_keys: set[str],
 ) -> None:
     configs = fasttext_configs()
     best_meta_path = output_dir / "best_fasttext_validation.json"
     best_model_path = output_dir / "best_fasttext.bin"
     best = load_json(best_meta_path, {})
-    family_done = sum(f"fasttext:{index}" in checkpoints for index in range(len(configs)))
+    family_keys = {key for key in allowed_keys if key.startswith("fasttext:")}
+    family_done = sum(key in checkpoints for key in family_keys)
     started = time.perf_counter()
     threads = max(1, (os.cpu_count() or 2) - 1)
-    progress("fastText", family_done, len(configs), started)
+    progress("fastText", family_done, len(family_keys), started)
 
     for index, config in enumerate(configs):
         key = f"fasttext:{index}"
+        if key not in family_keys:
+            continue
         if key in checkpoints:
             continue
         model_started = time.perf_counter()
@@ -375,7 +433,7 @@ def search_fasttext(
                 f"| transaction precision={metrics['transaction_precision']:.4f}",
                 flush=True,
             )
-        progress("fastText", family_done, len(configs), started)
+        progress("fastText", family_done, len(family_keys), started)
         del model, probabilities
         gc.collect()
 
@@ -526,12 +584,42 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=Path("exhaustive_results"))
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
+        "--worker",
+        type=int,
+        help="One-based worker number for multi-laptop training (for example 1 or 2).",
+    )
+    parser.add_argument(
+        "--worker-weights",
+        help="Comma-separated relative capacities, for example 1,2 for 8 GB and 16 GB.",
+    )
+    parser.add_argument(
         "--order",
         choices=("linear-first", "fasttext-first"),
         default="linear-first",
         help="Both families always run; this only selects which is trained first.",
     )
     args = parser.parse_args()
+    if (args.worker is None) != (args.worker_weights is None):
+        parser.error("--worker and --worker-weights must be supplied together")
+
+    all_keys = set(estimated_candidate_costs())
+    worker_weights: list[float] | None = None
+    if args.worker is not None:
+        try:
+            worker_weights = [
+                float(value.strip()) for value in args.worker_weights.split(",")
+            ]
+        except ValueError:
+            parser.error("--worker-weights must contain numbers such as 1,2")
+        if not 1 <= args.worker <= len(worker_weights):
+            parser.error(f"--worker must be between 1 and {len(worker_weights)}")
+        assignments = weighted_worker_assignments(worker_weights)
+        allowed_keys = assignments[args.worker - 1]
+        if args.output_dir == Path("exhaustive_results"):
+            args.output_dir = Path(f"exhaustive_results_worker{args.worker}")
+    else:
+        allowed_keys = all_keys
+
     args.output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = args.output_dir / "candidate_checkpoints.jsonl"
     checkpoints = load_checkpoints(checkpoint_path)
@@ -542,7 +630,18 @@ def main() -> None:
         f"Deep search: {len(linear_configs())} linear + {len(fasttext_configs())} fastText "
         f"= {len(linear_configs()) + len(fasttext_configs())} candidates."
     )
-    print(f"Already complete: {len(checkpoints)}. Re-run the same command to resume safely.")
+    local_complete = len(set(checkpoints) & allowed_keys)
+    if args.worker is not None:
+        linear_local = sum(key.startswith("linear:") for key in allowed_keys)
+        fasttext_local = sum(key.startswith("fasttext:") for key in allowed_keys)
+        print(
+            f"Worker {args.worker}/{len(worker_weights)} assignment: {linear_local} linear + "
+            f"{fasttext_local} fastText = {len(allowed_keys)} candidates."
+        )
+    print(
+        f"Already complete for this worker: {local_complete}. "
+        "Re-run the same command to resume safely."
+    )
 
     linear_args = (
         train_messages,
@@ -553,6 +652,7 @@ def main() -> None:
         checkpoints,
         checkpoint_path,
         args.seed,
+        allowed_keys,
     )
     fasttext_args = (
         args.data_dir,
@@ -561,6 +661,7 @@ def main() -> None:
         args.output_dir,
         checkpoints,
         checkpoint_path,
+        allowed_keys,
     )
     if args.order == "linear-first":
         search_linear(*linear_args)
@@ -569,11 +670,29 @@ def main() -> None:
         search_fasttext(*fasttext_args)
         search_linear(*linear_args)
 
-    expected = len(linear_configs()) + len(fasttext_configs())
-    if len(checkpoints) != expected:
-        raise RuntimeError(f"Only {len(checkpoints)} of {expected} candidates completed.")
-    write_comparison(args.output_dir / "ALL_MODEL_COMPARISON.csv", checkpoints.values())
-    evaluate_final(args.data_dir, args.output_dir, checkpoints)
+    completed_allowed = set(checkpoints) & allowed_keys
+    if completed_allowed != allowed_keys:
+        raise RuntimeError(
+            f"Only {len(completed_allowed)} of {len(allowed_keys)} assigned candidates completed."
+        )
+    local_rows = [checkpoints[key] for key in allowed_keys]
+    if args.worker is not None:
+        write_comparison(args.output_dir / "SHARD_MODEL_COMPARISON.csv", local_rows)
+        shard_summary = {
+            "worker": args.worker,
+            "worker_weights": worker_weights,
+            "completed_candidates": len(completed_allowed),
+            "linear_candidates": sum(key.startswith("linear:") for key in allowed_keys),
+            "fasttext_candidates": sum(key.startswith("fasttext:") for key in allowed_keys),
+            "checkpoint_file": str(checkpoint_path),
+        }
+        atomic_json(args.output_dir / "SHARD_COMPLETE.json", shard_summary)
+        print("\n=== WORKER SHARD FINISHED ===")
+        print(json.dumps(shard_summary, indent=2))
+        print("Copy this entire results folder to the main laptop, then run the merge script.")
+    else:
+        write_comparison(args.output_dir / "ALL_MODEL_COMPARISON.csv", local_rows)
+        evaluate_final(args.data_dir, args.output_dir, checkpoints)
 
 
 if __name__ == "__main__":
