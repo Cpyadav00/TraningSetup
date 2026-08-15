@@ -1,0 +1,23 @@
+{
+  "key": "linear:65",
+  "family": "linear_tfidf",
+  "config": {
+    "profile": "char_3_5",
+    "alpha": 3e-06,
+    "class_weight": "transaction_2x"
+  },
+  "threshold": 0.5500000000000003,
+  "training_seconds": 4.558189099999709,
+  "accuracy": 0.9548517520215634,
+  "macro_f1": 0.7499621107062292,
+  "ignore_f1": 0.9770551038843722,
+  "expense_precision": 0.84,
+  "expense_recall": 0.5915492957746479,
+  "expense_f1": 0.6942148760330579,
+  "income_precision": 0.8070175438596491,
+  "income_recall": 0.45098039215686275,
+  "income_f1": 0.5786163522012578,
+  "transaction_precision": 0.8280254777070064,
+  "transaction_recall": 0.5327868852459017,
+  "safety_score": 0.7733811208064623
+}
