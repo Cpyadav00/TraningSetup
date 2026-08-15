@@ -1,0 +1,11 @@
+{
+  "worker": 1,
+  "worker_weights": [
+    1.0,
+    2.0
+  ],
+  "completed_candidates": 271,
+  "linear_candidates": 0,
+  "fasttext_candidates": 271,
+  "checkpoint_file": "exhaustive_results_worker1\\candidate_checkpoints.jsonl"
+}
